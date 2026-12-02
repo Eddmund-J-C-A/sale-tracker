@@ -23,7 +23,7 @@ svg text{fill:var(--mu);font-size:11px}
 button{touch-action:manipulation}.big{min-height:46px;padding:8px 14px}
 .tile{position:relative;min-height:104px;border-radius:14px;text-align:left;font-size:17px;display:flex;flex-direction:column;gap:4px;user-select:none;-webkit-user-select:none}.tile:active{transform:scale(.97)}
 .tile.on{border-color:var(--ac);background:var(--ac2)}.badge{position:absolute;top:8px;right:8px;background:var(--ac);color:#fff;border-radius:99px;min-width:28px;text-align:center;font-weight:700;padding:2px 8px}
-.cart{position:sticky;bottom:8px;box-shadow:0 -4px 18px rgba(0,0,0,.2)}.go{width:100%;font-size:18px;min-height:56px}
+#cart{position:sticky;bottom:8px}.cart{box-shadow:0 -4px 18px rgba(0,0,0,.2)}.tabs{display:flex;gap:6px;overflow-x:auto;margin:8px 0}.tab{display:inline-flex;align-items:center;border:1px solid var(--bd);border-radius:99px;background:var(--card);white-space:nowrap}.tab.on{border-color:var(--ac);background:var(--ac2)}.tab button{border:0;background:none}.tab a{padding:0 10px;cursor:pointer;color:var(--mu)}.go{width:100%;font-size:18px;min-height:56px}
 </style></head><body><div id="app"></div>
 <script>
 const $=s=>document.querySelector(s),esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -38,10 +38,10 @@ const unwrap=async(w)=>sub.importKey('raw',await sub.decrypt({name:'RSA-OAEP'},S
 const today=()=>{const d=new Date();return new Date(d-d.getTimezoneOffset()*6e4).toISOString().slice(0,10)},uid=()=>crypto.randomUUID().slice(0,8);
 const money=n=>new Intl.NumberFormat(undefined,{style:'currency',currency:'USD'}).format(n||0);
 let cfg={repo:'',branch:'main',token:''};try{cfg={...cfg,...JSON.parse(localStorage.getItem('st_cfg')||'{}')}}catch(e){}
-const S={user:null,priv:null,pub:null,wss:[],cur:0,open:null,st:0,cart:{},recent:[],ev:'',pay:'',slab:'',q:'',lab:'',sort:'name',msg:'',busy:0};
+const S={user:null,priv:null,pub:null,wss:[],cur:0,open:null,st:0,cart:{},recent:[],ev:'',pay:'',slab:'',sf:'',tabs:[],off:0,serr:'',q:'',lab:'',sort:'name',msg:'',busy:0};
 
 /* ---- GitHub contents API ---- */
-const NETERR=e=>new Error('Could not reach GitHub ('+e.message+'). Open this file directly in your browser (download it, then double-click it, or host it on GitHub Pages) — previews inside chat apps block network access.');
+const NETERR=e=>Object.assign(new Error('Could not reach GitHub ('+e.message+'). Open this file directly in your browser (download it, then double-click it, or host it on GitHub Pages) — previews inside chat apps block network access.'),{net:1});
 async function gh(path,o={}){const r=await fetch(`https://api.github.com/repos/${cfg.repo}/contents/${path}`+(o.method?'':`?ref=${cfg.branch}`),{...o,cache:'no-store',headers:{Authorization:'Bearer '+cfg.token,Accept:'application/vnd.github+json'}}).catch(e=>{throw NETERR(e)});
  if(r.status===404){if(o.method)throw Object.assign(new Error('GitHub returned 404 — check the repo name, branch, and that the token has Contents read/write on this repo'),{status:404});return null}if(!r.ok){const e=new Error(r.status===401?'GitHub rejected the token':r.status===403?'Token lacks Contents access to this repo':'GitHub error '+r.status);e.status=r.status;throw e}return r.json()}
 const getFile=async p=>{const j=await gh(p);return j&&{sha:j.sha,text:atob(j.content.replace(/\n/g,''))}};
@@ -56,33 +56,53 @@ async function chk(){const h={Authorization:'Bearer '+cfg.token,Accept:'applicat
  if(!r.ok)throw new Error('Branch “'+cfg.branch+'” not found. If the repo is empty, add a README on GitHub first.')}
 /* ---- workspaces ---- */
 const W=()=>S.wss[S.cur];
-async function persist(ws){const body={owner:ws.owner,members:ws.members,...await enc(ws.key,ws.data)};
- try{const r=await putFile(`store/ws/${ws.id}.json`,JSON.stringify(body),ws.sha,'update');ws.sha=r.content.sha}
- catch(e){if(e.status===409||e.status===422){await loadAll();throw new Error('Someone else changed this at the same time. Latest data was reloaded — please redo your last change.')}throw e}}
+const applyOps=(ws,ops)=>ops.forEach(o=>{const p=ws.data.products.find(x=>x.id===o.pid);if(!p)return;if(o.t==='add'){if(!p.sales.some(x=>x.id===o.sale.id))p.sales.push(o.sale)}else p.sales=p.sales.filter(x=>x.id!==o.id)});
+const ckey=()=>'st_c:'+cfg.repo+':'+S.user;
+const cacheUser=j=>{try{const c=JSON.parse(localStorage.getItem(ckey())||'{}');c.user=j;localStorage.setItem(ckey(),JSON.stringify(c))}catch(e){}};
+async function cache(ws){try{const c=JSON.parse(localStorage.getItem(ckey())||'{}');c.ws=c.ws||{};c.ws[ws.id]={sha:ws.sha,owner:ws.owner,members:ws.members,dirty:ws.dirty?1:0,...await enc(ws.key,{data:ws.data,pending:ws.pending||[]})};localStorage.setItem(ckey(),JSON.stringify(c))}catch(e){}}
+async function persist(ws){const body={owner:ws.owner,members:ws.members,...await enc(ws.key,ws.data)};const r=await putFile(`store/ws/${ws.id}.json`,JSON.stringify(body),ws.sha,'update');ws.sha=r.content.sha}
+async function flush(ws){if(ws.syncing||!ws.dirty)return;ws.syncing=1;let again=0;
+ try{for(let i=0;i<3;i++){const r0=ws.rev;
+  try{await persist(ws);S.off=0;S.serr='';if(ws.rev===r0){ws.dirty=0;ws.pending=[]}else again=1;break}
+  catch(e){if(e.status!==409&&e.status!==422)throw e;const x=await getFile(`store/ws/${ws.id}.json`),j=JSON.parse(x.text);ws.data=await dec(ws.key,j);ws.members=j.members;ws.sha=x.sha;applyOps(ws,ws.pending||[])}}}
+ catch(e){if(e.net)S.off=1;else S.serr=e.message}
+ ws.syncing=0;await cache(ws);paintSync();if(again)flush(ws)}
+const queue=ws=>{ws.rev=(ws.rev||0)+1;ws.dirty=1;cache(ws).then(()=>flush(ws))};
+const toast=t=>{S.msg=t;clearTimeout(S.tt);S.tt=setTimeout(()=>{S.msg='';S.st&&render()},2500)};
+const syncV=()=>{const n=S.wss.reduce((a,w)=>a+(w.dirty?(w.pending||[]).length||1:0),0);return`<button class="l mu" id="sync" title="${esc(S.serr)}" onclick="A.sync()">${S.serr?'⚠ Sync problem · tap to retry':S.off?'📴 Offline'+(n?' · '+n+' waiting':''):n?'⏳ Syncing…':'✓ Synced'}</button>`};
+const paintSync=()=>{const e=$('#sync');if(e)e.outerHTML=syncV()};
+async function offIn(u,pass){S.user=u;let c;try{c=JSON.parse(localStorage.getItem(ckey()))}catch(e){}
+ if(!c||!c.user){S.user=null;return 0}
+ let pj;try{pj=await dec(await pw(pass,ub(c.user.salt)),c.user.priv)}catch(e){S.user=null;throw new Error('Wrong passphrase')}
+ S.priv=await sub.importKey('jwk',pj,RSA,false,['decrypt']);S.pub=c.user.pub;const out=[];
+ for(const [id,e] of Object.entries(c.ws||{})){try{const key=await unwrap(e.members[u]),l=await dec(key,e);out.push({id,sha:e.sha,owner:e.owner,members:e.members,key,data:l.data,pending:l.pending||[],dirty:e.dirty,rev:1})}catch(x){}}
+ if(!out.length){S.user=null;return 0}S.wss=out;S.cur=0;S.off=1;S.msg='Offline — using the copy saved on this device.';return 1}
 async function mkWs(name){const key=await sub.generateKey({name:'AES-GCM',length:256},true,['encrypt','decrypt']);
- const ws={id:uid(),key,owner:S.user,members:{[S.user]:await wrap(key,S.pub)},data:{name,products:[]},sha:null};await persist(ws);S.wss.push(ws);S.cur=S.wss.length-1}
+ const ws={id:uid(),key,owner:S.user,members:{[S.user]:await wrap(key,S.pub)},data:{name,products:[]},sha:null};await persist(ws);S.wss.push(ws);S.cur=S.wss.length-1;cache(ws)}
 async function loadAll(){const list=await gh('store/ws')||[];const out=[];
  await Promise.all(list.filter(f=>f.name.endsWith('.json')).map(async f=>{try{const x=await getFile(f.path),j=JSON.parse(x.text);if(!j.members[S.user])return;
   const key=await unwrap(j.members[S.user]);out.push({id:f.name.slice(0,-5),sha:x.sha,owner:j.owner,members:j.members,key,data:await dec(key,j)})}catch(e){}}));
- out.sort((a,b)=>(a.owner===S.user?0:1)-(b.owner===S.user?0:1)||a.id.localeCompare(b.id));S.wss=out;S.cur=Math.min(S.cur,Math.max(0,out.length-1))}
+ out.sort((a,b)=>(a.owner===S.user?0:1)-(b.owner===S.user?0:1)||a.id.localeCompare(b.id));let lc={};try{lc=JSON.parse(localStorage.getItem(ckey())||'{}').ws||{}}catch(e){}
+ for(const w of out){const e=lc[w.id];if(e&&e.dirty){try{const l=await dec(w.key,e);w.pending=l.pending||[];if(e.sha===w.sha)w.data=l.data;else applyOps(w,w.pending);w.dirty=1;w.rev=1}catch(x){}}}
+ S.wss=out;S.cur=Math.min(S.cur,Math.max(0,out.length-1));out.forEach(w=>w.dirty?flush(w):cache(w))}
 
 /* ---- actions ---- */
 const go=async f=>{S.msg='';S.busy=1;render();try{await f()}catch(e){S.msg=e.message||String(e)}S.busy=0;render()};
-const save=()=>persist(W());
+const save=async()=>{const ws=W();ws.rev=(ws.rev||0)+1;ws.dirty=1;await cache(ws);await flush(ws)};
 const P=id=>W().data.products.find(p=>p.id===id);
 const latest=p=>[...p.priceHistory].sort((a,b)=>a.d.localeCompare(b.d)).pop();
 const A={
  auth(mode){cfg={repo:$('#repo').value.trim(),branch:$('#br').value.trim()||'main',token:$('#tok').value.trim()};
   const u=$('#usr').value.trim().toLowerCase(),pass=$('#pas').value,rem=$('#rem').checked;S.u0=u;
   try{localStorage.setItem('st_cfg',JSON.stringify(rem?cfg:{repo:cfg.repo,branch:cfg.branch}))}catch(e){}
-  go(async()=>{await chk();if(!/^[a-z0-9_-]{3,32}$/.test(u))throw new Error('Username: 3–32 letters, numbers, - or _');if(pass.length<8)throw new Error('Passphrase needs at least 8 characters');
+  go(async()=>{try{await chk()}catch(e){if(e.net&&mode==='in'&&await offIn(u,pass))return;throw e}if(!/^[a-z0-9_-]{3,32}$/.test(u))throw new Error('Username: 3–32 letters, numbers, - or _');if(pass.length<8)throw new Error('Passphrase needs at least 8 characters');
   const uf=await getFile(`store/users/${u}.json`);
   if(mode==='in'){if(!uf)throw new Error('No such account');const j=JSON.parse(uf.text);let pj;try{pj=await dec(await pw(pass,ub(j.salt)),j.priv)}catch(e){throw new Error('Wrong passphrase')}
-   S.priv=await sub.importKey('jwk',pj,RSA,false,['decrypt']);S.pub=j.pub;S.user=u;await loadAll();if(!S.wss.length)await mkWs('My products')}
+   S.priv=await sub.importKey('jwk',pj,RSA,false,['decrypt']);S.pub=j.pub;S.user=u;cacheUser(j);await loadAll();if(!S.wss.length)await mkWs('My products')}
   else{if(uf)throw new Error('That username is taken');const salt=crypto.getRandomValues(new Uint8Array(16));
    const kp=await sub.generateKey({name:'RSA-OAEP',modulusLength:2048,publicExponent:new Uint8Array([1,0,1]),hash:'SHA-256'},true,['encrypt','decrypt']);
    const pub=await sub.exportKey('jwk',kp.publicKey),priv=await enc(await pw(pass,salt),await sub.exportKey('jwk',kp.privateKey));
-   await putFile(`store/users/${u}.json`,JSON.stringify({salt:b64(salt),pub,priv}),null,'new user');S.priv=kp.privateKey;S.pub=pub;S.user=u;await mkWs('My products')}})},
+   await putFile(`store/users/${u}.json`,JSON.stringify({salt:b64(salt),pub,priv}),null,'new user');S.priv=kp.privateKey;S.pub=pub;S.user=u;cacheUser({salt:b64(salt),pub,priv});await mkWs('My products')}})},
  out(){S.user=S.priv=null;S.wss=[];S.open=null;S.st=0;S.cart={};S.recent=[];render()},
  ws(i){S.cur=+i;S.open=null;S.cart={};S.recent=[];render()},
  newWs(){const n=prompt('Name for the new shared/private collection?');if(n)go(()=>mkWs(n))},
@@ -90,34 +110,39 @@ const A={
   go(async()=>{const f=await getFile(`store/users/${u}.json`);if(!f)throw new Error('No account named '+u);const ws=W();ws.members[u]=await wrap(ws.key,JSON.parse(f.text).pub);await persist(ws);S.msg=u+' can now see and edit this collection.'})},
  rename(){const n=prompt('Rename collection',W().data.name);if(n){W().data.name=n;go(save)}},
  add(){const n=$('#n').value.trim();if(!n)return;const pr=+$('#pr').value||0;
-  W().data.products.push({id:uid(),name:n,labels:$('#lb').value.split(',').map(s=>s.trim()).filter(Boolean),cost:+$('#co').value||0,priceHistory:pr?[{d:today(),p:pr}]:[],sales:[],notes:[]});go(save)},
- open(id){S.open=id;render();scrollTo(0,0)},back(){S.open=null;render()},
+  W().data.products.push({id:uid(),name:n,labels:$('#lb').value.split(',').map(s=>s.trim()).filter(Boolean),cost:+$('#co').value||0,short:$('#sh').value.trim(),priceHistory:pr?[{d:'',p:pr}]:[],sales:[],notes:[]});go(save)},
+ open(id){S.open=id;S.tabs=[id,...S.tabs.filter(x=>x!==id)].slice(0,8);try{localStorage.setItem('st_tabs',JSON.stringify(S.tabs))}catch(e){}render();scrollTo(0,0)},back(){S.open=null;render()},
  del(){if(confirm('Delete this product and all its history?')){const w=W().data;w.products=w.products.filter(p=>p.id!==S.open);S.open=null;go(save)}},
- field(k){const p=P(S.open),v=$('#f_'+k).value;p[k]=k==='cost'?+v||0:v.trim()||p[k];go(save)},
+ field(k){const p=P(S.open),v=$('#f_'+k).value;p[k]=k==='cost'?+v||0:k==='short'?v.trim():v.trim()||p[k];go(save)},
  addLabel(){const p=P(S.open),v=$('#nl').value.trim();if(v&&!p.labels.includes(v)){p.labels.push(v);go(save)}},
  rmLabel(i){P(S.open).labels.splice(i,1);go(save)},
- sale(){const p=P(S.open),q=+$('#sq').value,pr=+$('#sp').value;if(!(q>0)||pr<0)return;p.sales.push({id:uid(),d:$('#sd').value||today(),q,p:pr,n:$('#sn').value.trim()});go(save)},
+ sale(){const p=P(S.open),q=+$('#sq').value,pr=+$('#sp').value;if(!(q>0)||pr<0)return;p.sales.push({id:uid(),d:$('#sx').checked?'':($('#sd').value||today()),q,p:pr,n:$('#sn').value.trim()});go(save)},
  rmSale(id){const p=P(S.open);p.sales=p.sales.filter(s=>s.id!==id);go(save)},
- price(){const p=P(S.open),v=+$('#hp').value,d=$('#hd').value||today();if(!(v>=0)||$('#hp').value==='')return;p.priceHistory=p.priceHistory.filter(h=>h.d!==d);p.priceHistory.push({d,p:v});go(save)},
+ price(){const p=P(S.open),v=+$('#hp').value,d=$('#hx').checked?'':($('#hd').value||today());if(!(v>=0)||$('#hp').value==='')return;p.priceHistory=p.priceHistory.filter(h=>h.d!==d);p.priceHistory.push({d,p:v});go(save)},
  rmPrice(d){const p=P(S.open);p.priceHistory=p.priceHistory.filter(h=>h.d!==d);go(save)},
  note(){const t=$('#nt').value.trim();if(!t)return;P(S.open).notes.push({id:uid(),d:$('#nd').value||today(),t});go(save)},
  rmNote(id){const p=P(S.open);p.notes=p.notes.filter(n=>n.id!==id);go(save)},
- stOn(){S.st=1;S.cart={};S.slab='';try{S.ev=localStorage.getItem('st_ev')||S.ev}catch(e){}render();scrollTo(0,0)},
- stOff(){S.st=0;render()},
+ stOn(){S.st=1;S.cart={};S.slab='';S.sf='';try{S.ev=localStorage.getItem('st_ev')||S.ev;navigator.wakeLock&&navigator.wakeLock.request('screen').then(l=>S.wl=l).catch(()=>{})}catch(e){}render();scrollTo(0,0)},
+ stOff(){S.st=0;try{S.wl&&S.wl.release()}catch(e){}render()},
  ev(v){S.ev=v;try{localStorage.setItem('st_ev',v)}catch(e){}},
  slab(l){S.slab=l;render()},
- pay(m){S.pay=S.pay===m?'':m;render()},
- tap(id){const c=S.cart;(c[id]=c[id]||{q:0,p:st(P(id)).cur}).q++;navigator.vibrate&&navigator.vibrate(15);render()},
- qty(id,d){const x=S.cart[id];x.q+=d;if(x.q<1)delete S.cart[id];render()},
- cp(id){const v=prompt('Price each',S.cart[id].p);if(v!==null&&v.trim()!==''&&+v>=0){S.cart[id].p=+v;render()}},
+ pay(m){S.pay=S.pay===m?'':m;$('#cart').innerHTML=cartV()},
+ paint(id){const t=document.getElementById('t'+id),x=S.cart[id];if(t){t.classList.toggle('on',!!x);const b=t.querySelector('.badge');if(b)b.remove();if(x)t.insertAdjacentHTML('beforeend','<span class="badge">'+x.q+'</span>')}$('#cart').innerHTML=cartV()},
+ tap(id){const c=S.cart;(c[id]=c[id]||{q:0,p:st(P(id)).cur}).q++;navigator.vibrate&&navigator.vibrate(15);A.paint(id)},
+ qty(id,d){const x=S.cart[id];x.q+=d;if(x.q<1)delete S.cart[id];A.paint(id)},
+ cp(id){const v=prompt('Price each',S.cart[id].p);if(v!==null&&v.trim()!==''&&+v>=0){S.cart[id].p=+v;A.paint(id)}},
  clr(){S.cart={};render()},
- log(){const ids=Object.keys(S.cart).filter(i=>P(i));if(!ids.length)return;const n=[S.ev.trim(),S.pay].filter(Boolean).join(' · '),d=today(),made=[];let t=0;
-  go(async()=>{ids.forEach(i=>{const x=S.cart[i],sl={id:uid(),d,q:x.q,p:x.p,n};P(i).sales.push(sl);made.push([i,sl.id]);t+=x.q*x.p});
-   try{await save()}catch(e){made.forEach(([i,sid])=>{const p=P(i);if(p)p.sales=p.sales.filter(x=>x.id!==sid)});throw e}
-   S.recent.unshift({made,t});S.recent.length=Math.min(S.recent.length,5);S.cart={};S.pay='';S.msg='✓ Logged '+money(t)})},
- undo(){const r=S.recent[0];if(!r)return;go(async()=>{const bak=[];r.made.forEach(([i,sid])=>{const p=P(i),x=p&&p.sales.find(y=>y.id===sid);if(x){bak.push([p,x]);p.sales=p.sales.filter(y=>y.id!==sid)}});
-   try{await save()}catch(e){bak.forEach(([p,x])=>p.sales.push(x));throw e}S.recent.shift();S.msg='Undid '+money(r.t)})},
- csv(){const rows=[['Product','Labels','Date','Qty','Unit price','Total','Note']];W().data.products.forEach(p=>p.sales.forEach(s=>rows.push([p.name,p.labels.join('|'),s.d,s.q,s.p,s.q*s.p,s.n])));
+ sync(){S.wss.forEach(w=>w.dirty&&flush(w))},
+ log(){const ids=Object.keys(S.cart).filter(i=>P(i));if(!ids.length)return;const ws=W(),n=[S.ev.trim(),S.pay].filter(Boolean).join(' · '),d=today(),made=[];let t=0;
+  ids.forEach(i=>{const x=S.cart[i],sl={id:uid(),d,q:x.q,p:x.p,n};P(i).sales.push(sl);(ws.pending=ws.pending||[]).push({t:'add',pid:i,sale:sl});made.push([i,sl.id]);t+=x.q*x.p});
+  S.recent.unshift({made,t});S.recent.length=Math.min(S.recent.length,5);S.cart={};S.pay='';queue(ws);toast('✓ Logged '+money(t));render()},
+ undo(){const r=S.recent.shift();if(!r)return;const ws=W();r.made.forEach(([i,sid])=>{const p=P(i);if(p)p.sales=p.sales.filter(y=>y.id!==sid);(ws.pending=ws.pending||[]).push({t:'del',pid:i,id:sid})});queue(ws);toast('Undid '+money(r.t));render()},
+ useT(id){const t=(W().data.templates||[]).find(x=>x.id===id);if(!t)return;$('#n').value=t.name;$('#sh').value=t.short||'';$('#lb').value=t.labels.join(', ');$('#pr').value=t.price||'';$('#co').value=t.cost||''},
+ saveT(){const n=$('#n').value.trim();if(!n)return;const d=W().data;(d.templates=d.templates||[]).push({id:uid(),name:n,short:$('#sh').value.trim(),labels:$('#lb').value.split(',').map(x=>x.trim()).filter(Boolean),price:+$('#pr').value||0,cost:+$('#co').value||0});go(save)},
+ tFrom(){const p=P(S.open),d=W().data;(d.templates=d.templates||[]).push({id:uid(),name:p.name,short:p.short||'',labels:[...p.labels],price:st(p).cur,cost:p.cost});go(save)},
+ delT(id){const d=W().data;d.templates=(d.templates||[]).filter(t=>t.id!==id);go(save)},
+ closeTab(id){S.tabs=S.tabs.filter(x=>x!==id);try{localStorage.setItem('st_tabs',JSON.stringify(S.tabs))}catch(e){}if(S.open===id)S.open=null;render()},
+ csv(){const rows=[['Product','Shorthand','Labels','Date','Qty','Unit price','Total','Note']];W().data.products.forEach(p=>p.sales.forEach(s=>rows.push([p.name,p.short||'',p.labels.join('|'),s.d,s.q,s.p,s.q*s.p,s.n])));
   const t=rows.map(r=>r.map(c=>'"'+String(c).replace(/"/g,'""')+'"').join(',')).join('\n');dl(t,'sales.csv','text/csv')},
  json(){dl(JSON.stringify(W().data,null,2),'backup.json','application/json')}
 };
@@ -136,55 +161,62 @@ function authV(){return`<h1>Sales Tracker</h1><p class="mu">Your data is encrypt
 <p class="mu">Lose your passphrase and your data cannot be recovered — there is no reset.</p></div>
 <details class="card"><summary>Setup help</summary><ol class="mu"><li>Create a <b>private</b> repo (e.g. sales-data).</li><li>GitHub → Settings → Developer settings → Fine-grained tokens: select only that repo, permission <i>Contents: Read and write</i>.</li><li>To let others use the app, add them as collaborators and have each make their own token for the same repo.</li><li>Each person creates an account here; use ⤴ Share to give someone access to a collection.</li></ol></details>`}
 function mainV(){const w=W(),pr=w.data.products;if(S.st)return saleV(w);
- const head=`<div class="row"><h1>${esc(w.data.name)}</h1><button class="l" onclick="A.rename()">✎</button><button class="p" onclick="A.stOn()">🛒 Sale Time</button><span class="sp"></span><span class="mu">${esc(S.user)}</span><button onclick="A.out()">Sign out</button></div>
- ${S.msg?`<div class="msg">${esc(S.msg)}</div>`:''}${S.busy?'<div class="mu">Saving…</div>':''}
+ const head=`<div class="row"><h1>${esc(w.data.name)}</h1><button class="l" onclick="A.rename()">✎</button><button class="p" onclick="A.stOn()">🛒 Sale Time</button>${syncV()}<span class="sp"></span><span class="mu">${esc(S.user)}</span><button onclick="A.out()">Sign out</button></div>
+ ${S.msg?`<div class="msg">${esc(S.msg)}</div>`:''}${S.off?'<div class="msg">📴 Offline — changes are saved on this device and sync automatically when you’re back online.</div>':''}${S.busy?'<div class="mu">Saving…</div>':''}
  <div class="row"><select onchange="A.ws(this.value)">${S.wss.map((x,i)=>`<option value="${i}" ${i==S.cur?'selected':''}>${esc(x.data.name)}${x.owner!==S.user?' (from '+esc(x.owner)+')':''}</option>`).join('')}</select>
  <button onclick="A.newWs()">+ Collection</button><button onclick="A.share()">⤴ Share</button><span class="mu">Members: ${Object.keys(w.members).map(esc).join(', ')}</span></div>`;
- return head+(S.open&&P(S.open)?detailV(P(S.open)):listV(w,pr))}
-function saleV(w){const pr=w.data.products,labs=[...new Set(pr.flatMap(p=>p.labels))].sort(),c=S.cart,ids=Object.keys(c).filter(i=>P(i)),t=today();
- const tot=ids.reduce((a,i)=>a+c[i].q*c[i].p,0),n=ids.reduce((a,i)=>a+c[i].q,0),ts=pr.flatMap(p=>p.sales).filter(x=>x.d===t),dr=ts.reduce((a,x)=>a+x.q*x.p,0),du=ts.reduce((a,x)=>a+x.q,0);
- const v=pr.filter(p=>!S.slab||p.labels.includes(S.slab)).sort((a,b)=>st(b).u-st(a).u||a.name.localeCompare(b.name));
- return`<div class="row"><button onclick="A.stOff()">← Exit</button><b>🛒 Sale Time</b><input class="sp" placeholder="Event name (optional)" value="${esc(S.ev)}" oninput="A.ev(this.value)">
- ${S.wss.length>1?`<select onchange="A.ws(this.value)">${S.wss.map((x,i)=>`<option value="${i}" ${i==S.cur?'selected':''}>${esc(x.data.name)}</option>`).join('')}</select>`:''}</div>
- <div class="st" style="margin:8px 0"><div><span class="mu">Today’s sales</span><b>${du} items</b></div><div><span class="mu">Today’s total</span><b>${money(dr)}</b></div></div>
- ${S.msg?`<div class="msg">${esc(S.msg)}</div>`:''}
- <div class="row" style="margin:8px 0"><button class="big ${!S.slab?'p':''}" onclick="A.slab('')">All</button>${labs.map(l=>`<button class="big ${S.slab===l?'p':''}" data-l="${esc(l)}" onclick="A.slab(this.dataset.l)">${esc(l)}</button>`).join('')}
- ${S.recent.length?`<span class="sp"></span><button class="big d" ${S.busy?'disabled':''} onclick="A.undo()">↩ Undo last (${money(S.recent[0].t)})</button>`:''}</div>
- <div class="grid">${v.map(p=>{const x=c[p.id],cur=st(p).cur;return`<button class="tile ${x?'on':''}" onclick="A.tap('${p.id}')"><b>${esc(p.name)}</b><span class="mu">${cur?money(cur):'no price set'}</span>${x?`<span class="badge">${x.q}</span>`:''}</button>`}).join('')||'<p class="mu">No products yet — add some first.</p>'}</div>
- ${ids.length?`<div class="cart card">${ids.map(i=>{const x=c[i];return`<div class="row"><span class="sp">${esc(P(i).name)}</span><button class="big" onclick="A.qty('${i}',-1)">−</button><b style="min-width:24px;text-align:center">${x.q}</b><button class="big" onclick="A.qty('${i}',1)">+</button><button class="big" onclick="A.cp('${i}')">${money(x.p)} ✎</button></div>`}).join('')}
+ return head+tabsV()+(S.open&&P(S.open)?detailV(P(S.open)):listV(w,pr))}
+const tplV=w=>(w.data.templates||[]).length?`<select id="tp" onchange="A.useT(this.value)"><option value="">From template…</option>${w.data.templates.map(t=>`<option value="${t.id}">${esc(t.name)}</option>`).join('')}</select>`:'';
+const tabsV=()=>{const t=S.tabs.filter(id=>P(id));return t.length?`<div class="tabs">${S.open?'<span class="tab"><button onclick="A.back()">⌂ All</button></span>':''}${t.map(id=>{const p=P(id);return`<span class="tab ${id===S.open?'on':''}"><button onclick="A.open('${id}')">${esc(p.short||p.name)}</button><a onclick="A.closeTab('${id}')">×</a></span>`}).join('')}</div>`:''};
+const cartV=()=>{const c=S.cart,ids=Object.keys(c).filter(i=>P(i));if(!ids.length)return'';const tot=ids.reduce((a,i)=>a+c[i].q*c[i].p,0),n=ids.reduce((a,i)=>a+c[i].q,0);
+ return`<div class="cart card">${ids.map(i=>{const x=c[i],p=P(i);return`<div class="row"><span class="sp">${esc(p.short||p.name)}</span><button class="big" onclick="A.qty('${i}',-1)">−</button><b style="min-width:24px;text-align:center">${x.q}</b><button class="big" onclick="A.qty('${i}',1)">+</button><button class="big" onclick="A.cp('${i}')">${money(x.p)} ✎</button></div>`}).join('')}
  <div class="row" style="margin:8px 0"><span class="mu">Paid by</span>${['Cash','Card','Other'].map(m=>`<button class="big ${S.pay===m?'p':''}" onclick="A.pay('${m}')">${m}</button>`).join('')}<span class="sp"></span><button class="big" onclick="A.clr()">Clear</button></div>
- <button class="p big go" ${S.busy?'disabled':''} onclick="A.log()">Log sale · ${n} item${n>1?'s':''} · ${money(tot)}</button></div>`:''}`}
+ <button class="p big go" onclick="A.log()">Log sale · ${n} item${n>1?'s':''} · ${money(tot)}</button></div>`};
+const gridV=()=>{const c=S.cart,f=S.sf.toLowerCase();return W().data.products.filter(p=>(!S.slab||p.labels.includes(S.slab))&&(p.name+' '+(p.short||'')).toLowerCase().includes(f)).sort((a,b)=>st(b).u-st(a).u||a.name.localeCompare(b.name))
+ .map(p=>{const x=c[p.id],cur=st(p).cur;return`<button id="t${p.id}" class="tile ${x?'on':''}" onclick="A.tap('${p.id}')"><b>${esc(p.short||p.name)}</b>${p.short?`<span class="mu">${esc(p.name)}</span>`:''}<span>${cur?money(cur):'no price set'}</span>${x?`<span class="badge">${x.q}</span>`:''}</button>`}).join('')||'<p class="mu">No matching products.</p>'};
+function saleV(w){const labs=[...new Set(w.data.products.flatMap(p=>p.labels))].sort(),t=today(),ts=w.data.products.flatMap(p=>p.sales).filter(x=>x.d===t),dr=ts.reduce((a,x)=>a+x.q*x.p,0),du=ts.reduce((a,x)=>a+x.q,0);
+ return`<div class="row"><button class="big" onclick="A.stOff()">← Exit</button><b>🛒 Sale Time</b><input class="sp" placeholder="Event name (optional)" value="${esc(S.ev)}" oninput="A.ev(this.value)">
+ ${S.wss.length>1?`<select onchange="A.ws(this.value)">${S.wss.map((x,i)=>`<option value="${i}" ${i==S.cur?'selected':''}>${esc(x.data.name)}</option>`).join('')}</select>`:''}${syncV()}</div>
+ ${S.off?'<div class="msg">📴 Offline — sales are saved on this device and will sync automatically.</div>':''}${S.msg?`<div class="msg">${esc(S.msg)}</div>`:''}
+ <div class="st" style="margin:8px 0"><div><span class="mu">Today’s sales</span><b>${du} items</b></div><div><span class="mu">Today’s total</span><b>${money(dr)}</b></div></div>
+ <div class="row" style="margin:8px 0"><button class="big ${!S.slab?'p':''}" onclick="A.slab('')">All</button>${labs.map(l=>`<button class="big ${S.slab===l?'p':''}" data-l="${esc(l)}" onclick="A.slab(this.dataset.l)">${esc(l)}</button>`).join('')}
+ <input id="qf" class="sp" placeholder="Find…" value="${esc(S.sf)}" oninput="S.sf=this.value;$('#grid').innerHTML=gridV()">${S.recent.length?`<button class="big d" onclick="A.undo()">↩ Undo last (${money(S.recent[0].t)})</button>`:''}</div>
+ <div class="grid" id="grid">${gridV()}</div><div id="cart">${cartV()}</div>`}
 function listV(w,pr){const all=[...new Set(pr.flatMap(p=>p.labels))].sort(),tot=pr.map(st);
  const rev=tot.reduce((a,t)=>a+t.rev,0),prof=tot.reduce((a,t)=>a+t.profit,0),un=tot.reduce((a,t)=>a+t.u,0);
  const byL=all.map(l=>[l,pr.filter(p=>p.labels.includes(l)).reduce((a,p)=>a+st(p).rev,0)]);
- let v=pr.filter(p=>(!S.lab||p.labels.includes(S.lab))&&p.name.toLowerCase().includes(S.q.toLowerCase()));
+ let v=pr.filter(p=>(!S.lab||p.labels.includes(S.lab))&&(p.name+' '+(p.short||'')).toLowerCase().includes(S.q.toLowerCase()));
  v.sort((a,b)=>S.sort==='rev'?st(b).rev-st(a).rev:S.sort==='recent'?st(b).last.localeCompare(st(a).last):a.name.localeCompare(b.name));
  return`<div class="st" style="margin-top:10px"><div><span class="mu">Products</span><b>${pr.length}</b></div><div><span class="mu">Units sold</span><b>${un}</b></div><div><span class="mu">Revenue</span><b>${money(rev)}</b></div><div><span class="mu">Profit (with costs)</span><b>${money(prof)}</b></div></div>
  ${byL.length?`<div class="mu" style="margin-top:6px">Revenue by label: ${byL.map(([l,r])=>`<span class="chip">${esc(l)} ${money(r)}</span>`).join('')}</div>`:''}
- <details class="card"><summary><b>+ Add product</b></summary><div class="row" style="margin-top:8px"><input id="n" placeholder="Name" class="sp"><input id="lb" placeholder="Labels, comma separated" class="sp" list="al"><input id="pr" type="number" step="0.01" placeholder="Price" size="7"><input id="co" type="number" step="0.01" placeholder="Cost" size="7"><button class="p" onclick="A.add()">Add</button></div><datalist id="al">${all.map(l=>`<option value="${esc(l)}">`).join('')}</datalist></details>
+ <details class="card"><summary><b>+ Add product</b></summary><div class="row" style="margin-top:8px">${tplV(w)}<input id="n" placeholder="Name" class="sp"><input id="sh" placeholder="Shorthand" size="9"><input id="lb" placeholder="Labels, comma separated" class="sp" list="al"><input id="pr" type="number" step="0.01" placeholder="Original price" size="9"><input id="co" type="number" step="0.01" placeholder="Cost" size="7"><button class="p" onclick="A.add()">Add</button><button onclick="A.saveT()">Save as template</button></div><datalist id="al">${all.map(l=>`<option value="${esc(l)}">`).join('')}</datalist>${(w.data.templates||[]).length?`<div class="mu">Templates: ${w.data.templates.map(t=>`<span class="chip">${esc(t.name)} <a href="#" onclick="A.delT('${t.id}');return false" style="color:inherit">×</a></span>`).join('')}</div>`:''}</details>
  <div class="row"><input class="sp" placeholder="Search…" value="${esc(S.q)}" oninput="S.q=this.value;clearTimeout(window._t);window._t=setTimeout(render,250)" id="sq0">
  <select onchange="S.lab=this.value;render()"><option value="">All labels</option>${all.map(l=>`<option ${l===S.lab?'selected':''}>${esc(l)}</option>`).join('')}</select>
  <select onchange="S.sort=this.value;render()"><option value="name">A–Z</option><option value="rev" ${S.sort==='rev'?'selected':''}>Top revenue</option><option value="recent" ${S.sort==='recent'?'selected':''}>Recently sold</option></select>
  <button onclick="A.csv()">Export sales CSV</button><button onclick="A.json()">Backup</button></div>
- <div class="grid">${v.map(p=>{const s=st(p);return`<div class="card pc" onclick="A.open('${p.id}')"><b>${esc(p.name)}</b><div>${chips(p.labels)}</div><div>${money(s.cur)} · ${s.u} sold · ${money(s.rev)}</div><div class="mu">${s.last?'Last sold '+s.last:'Not sold yet'}</div></div>`}).join('')||'<p class="mu">No products yet.</p>'}</div>`}
+ <div class="grid">${v.map(p=>{const s=st(p);return`<div class="card pc" onclick="A.open('${p.id}')"><b>${esc(p.name)}</b>${p.short?` <span class="mu">${esc(p.short)}</span>`:''}<div>${chips(p.labels)}</div><div>${money(s.cur)} · ${s.u} sold · ${money(s.rev)}</div><div class="mu">${s.last?'Last sold '+s.last:'Not sold yet'}</div></div>`}).join('')||'<p class="mu">No products yet.</p>'}</div>`}
 function chart(p){const h=[...p.priceHistory].sort((a,b)=>a.d.localeCompare(b.d)),pts=[...h.map(x=>({d:x.d,p:x.p,t:0})),...p.sales.map(x=>({d:x.d,p:x.p,t:1}))];
- if(!pts.length)return'<p class="mu">No prices yet.</p>';const ts=pts.map(x=>+new Date(x.d)),mn=Math.min(...ts),mx=Math.max(...ts)||1,pv=pts.map(x=>x.p),lo=Math.min(...pv),hi=Math.max(...pv);
- const X=d=>40+(mx===mn?260:(+new Date(d)-mn)/(mx-mn)*520),Y=v=>hi===lo?70:130-(v-lo)/(hi-lo)*110;
+ if(!pts.length)return'<p class="mu">No prices yet.</p>';const ts=pts.filter(x=>x.d).map(x=>+new Date(x.d)),mn=ts.length?Math.min(...ts):0,mx=ts.length?Math.max(...ts):1,pv=pts.map(x=>x.p),lo=Math.min(...pv),hi=Math.max(...pv);
+ const X=d=>!d?40:60+(mx===mn?250:(+new Date(d)-mn)/(mx-mn)*500),Y=v=>hi===lo?70:130-(v-lo)/(hi-lo)*110;
  let path='';h.forEach((x,i)=>{path+=(i?`H${X(x.d)}V${Y(x.p)}`:`M${X(x.d)} ${Y(x.p)}`)});if(h.length)path+=`H570`;
- return`<svg viewBox="0 0 600 160" width="100%"><path d="${path}" fill="none" stroke="var(--ac)" stroke-width="2"/>${pts.filter(x=>x.t).map(x=>`<circle cx="${X(x.d)}" cy="${Y(x.p)}" r="3.5" fill="var(--rd)"><title>Sold ${x.d}: ${money(x.p)}</title></circle>`).join('')}<text x="2" y="${Y(hi)+4}">${money(hi)}</text><text x="2" y="${Y(lo)+4}">${money(lo)}</text><text x="40" y="154">${[...h.map(x=>x.d),...p.sales.map(x=>x.d)].sort()[0]}</text><text x="520" y="154">${[...h.map(x=>x.d),...p.sales.map(x=>x.d)].sort().pop()}</text></svg><div class="mu">Line = list price · dots = actual sale prices</div>`}
+ return`<svg viewBox="0 0 600 160" width="100%"><path d="${path}" fill="none" stroke="var(--ac)" stroke-width="2"/>${pts.filter(x=>x.t).map(x=>`<circle cx="${X(x.d)}" cy="${Y(x.p)}" r="3.5" fill="var(--rd)"><title>Sold ${x.d}: ${money(x.p)}</title></circle>`).join('')}<text x="2" y="${Y(hi)+4}">${money(hi)}</text><text x="2" y="${Y(lo)+4}">${money(lo)}</text><text x="40" y="154">${[...h.map(x=>x.d),...p.sales.map(x=>x.d)].filter(Boolean).sort()[0]}</text><text x="520" y="154">${[...h.map(x=>x.d),...p.sales.map(x=>x.d)].filter(Boolean).sort().pop()}</text></svg><div class="mu">Line = list price · dots = actual sale prices</div>`}
 function detailV(p){const s=st(p),all=[...new Set(W().data.products.flatMap(x=>x.labels))];
- return`<div class="row" style="margin-top:10px"><button onclick="A.back()">← Back</button><span class="sp"></span><button class="d" onclick="A.del()">Delete product</button></div>
- <div class="card"><div class="row"><input id="f_name" class="sp" value="${esc(p.name)}" onchange="A.field('name')"><label class="mu">Cost <input id="f_cost" type="number" step="0.01" size="6" style="width:90px" value="${p.cost}" onchange="A.field('cost')"></label></div>
+ return`<div class="row" style="margin-top:10px"><button onclick="A.back()">← Back</button><span class="sp"></span><button onclick="A.tFrom()">Save as template</button><button class="d" onclick="A.del()">Delete product</button></div>
+ <div class="card"><div class="row"><input id="f_name" class="sp" value="${esc(p.name)}" onchange="A.field('name')"><input id="f_short" placeholder="Shorthand" size="10" value="${esc(p.short||'')}" onchange="A.field('short')"><label class="mu">Cost <input id="f_cost" type="number" step="0.01" size="6" style="width:90px" value="${p.cost}" onchange="A.field('cost')"></label></div>
  <div style="margin-top:8px">${p.labels.map((l,i)=>`<span class="chip">${esc(l)} <a href="#" onclick="A.rmLabel(${i});return false" style="color:inherit">×</a></span>`).join('')}
  <input id="nl" list="al2" placeholder="Add label" size="12" onkeydown="if(event.key==='Enter')A.addLabel()"><datalist id="al2">${all.map(l=>`<option value="${esc(l)}">`).join('')}</datalist><button onclick="A.addLabel()">Add</button></div></div>
  <div class="st"><div><span class="mu">Current price</span><b>${money(s.cur)}</b></div><div><span class="mu">Units sold</span><b>${s.u}</b></div><div><span class="mu">Revenue</span><b>${money(s.rev)}</b></div><div><span class="mu">Profit</span><b>${money(s.profit)}</b></div></div>
- <div class="card"><h3>Sales</h3><div class="row"><input id="sd" type="date" value="${today()}"><input id="sq" type="number" min="1" placeholder="Qty" value="1" style="width:70px"><input id="sp" type="number" step="0.01" placeholder="Unit price" value="${s.cur||''}" style="width:100px"><input id="sn" class="sp" placeholder="Note (buyer, market…)"><button class="p" onclick="A.sale()">Log sale</button></div>
- <table>${[...p.sales].sort((a,b)=>b.d.localeCompare(a.d)).map(x=>`<tr><td>${x.d}</td><td>${x.q} × ${money(x.p)}</td><td>${money(x.q*x.p)}</td><td class="mu">${esc(x.n)}</td><td><button class="l d" onclick="A.rmSale('${x.id}')">✕</button></td></tr>`).join('')}</table></div>
- <div class="card"><h3>Price history</h3>${chart(p)}<div class="row"><input id="hd" type="date" value="${today()}"><input id="hp" type="number" step="0.01" placeholder="New price"><button class="p" onclick="A.price()">Set price</button></div>
- <table>${[...p.priceHistory].sort((a,b)=>b.d.localeCompare(a.d)).map(h=>`<tr><td>${h.d}</td><td>${money(h.p)}</td><td><button class="l d" onclick="A.rmPrice('${h.d}')">✕</button></td></tr>`).join('')}</table></div>
+ <div class="card"><h3>Sales</h3><div class="row"><input id="sd" type="date" value="${today()}"><label class="mu"><input type="checkbox" id="sx" onchange="$('#sd').disabled=this.checked"> no date</label><input id="sq" type="number" min="1" placeholder="Qty" value="1" style="width:70px"><input id="sp" type="number" step="0.01" placeholder="Unit price" value="${s.cur||''}" style="width:100px"><input id="sn" class="sp" placeholder="Note (buyer, market…)"><button class="p" onclick="A.sale()">Log sale</button></div>
+ <table>${[...p.sales].sort((a,b)=>b.d.localeCompare(a.d)).map(x=>`<tr><td>${x.d||'No date'}</td><td>${x.q} × ${money(x.p)}</td><td>${money(x.q*x.p)}</td><td class="mu">${esc(x.n)}</td><td><button class="l d" onclick="A.rmSale('${x.id}')">✕</button></td></tr>`).join('')}</table></div>
+ <div class="card"><h3>Price history</h3>${chart(p)}<div class="row"><input id="hd" type="date" value="${today()}"><label class="mu"><input type="checkbox" id="hx" onchange="$('#hd').disabled=this.checked"> original / no date</label><input id="hp" type="number" step="0.01" placeholder="New price"><button class="p" onclick="A.price()">Set price</button></div>
+ <table>${[...p.priceHistory].sort((a,b)=>b.d.localeCompare(a.d)).map(h=>`<tr><td>${h.d||'Original / no date'}</td><td>${money(h.p)}</td><td><button class="l d" onclick="A.rmPrice('${h.d}')">✕</button></td></tr>`).join('')}</table></div>
  <div class="card"><h3>Notes</h3><div class="row"><input id="nd" type="date" value="${today()}"><input id="nt" class="sp" placeholder="e.g. changed scent, customer feedback…" onkeydown="if(event.key==='Enter')A.note()"><button class="p" onclick="A.note()">Add note</button></div>
  <table>${[...p.notes].sort((a,b)=>b.d.localeCompare(a.d)).map(n=>`<tr><td style="white-space:nowrap">${n.d}</td><td>${esc(n.t)}</td><td><button class="l d" onclick="A.rmNote('${n.id}')">✕</button></td></tr>`).join('')}</table></div>`}
-function render(){const f=document.activeElement&&document.activeElement.id==='sq0'&&S.user;$('#app').innerHTML=(S.user?mainV():authV())+'<p class="mu" style="text-align:center;margin:24px 0">Version: Sale Time build · 25 Oct 2026</p>';if(f){const i=$('#sq0');i.focus();i.setSelectionRange(99,99)}}
+function render(){const f=document.activeElement&&document.activeElement.id==='sq0'&&S.user;$('#app').innerHTML=(S.user?mainV():authV())+'<p class="mu" style="text-align:center;margin:24px 0">Version: Offline build · 1 Dec 2026</p>';if(f){const i=$('#sq0');i.focus();i.setSelectionRange(99,99)}}
 window.addEventListener&&window.addEventListener('error',e=>{S.msg='Error: '+e.message;S.busy=0;render()});
+try{S.tabs=JSON.parse(localStorage.getItem('st_tabs')||'[]')}catch(e){}
+window.addEventListener&&window.addEventListener('online',()=>S.wss.forEach(w=>w.dirty&&flush(w)));
+setInterval(()=>{S.user&&S.wss.forEach(w=>w.dirty&&flush(w))},15000);
+try{if(navigator.serviceWorker&&/^https?:/.test(location.protocol))navigator.serviceWorker.register('sw.js').catch(()=>{})}catch(e){}
 render();
 </script></body></html>
